@@ -125,11 +125,11 @@
                     <span class="text-[11px] font-mono-num font-semibold text-slate-600" id="display-room-id">ID: ----</span>
                     <button id="copy-id-btn" class="text-slate-400 hover:text-slate-600 p-0.5 rounded transition cursor-pointer" title="複製代碼與連結">
                         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
-                    </button>
-                </div>
-
-                <!-- 摸魚輔助按鈕組：幽靈模式 + 老闆鍵 -->
+                <!-- 摸魚輔助按鈕組：手動同步 + 幽靈模式 + 老闆鍵 -->
                 <div class="flex items-center gap-1">
+                    <button id="sync-now-btn" class="px-1.5 py-0.5 text-[10px] rounded border border-slate-200 text-slate-500 hover:bg-slate-200/60 transition cursor-pointer" title="手動重新同步最新盤面">
+                        ↻
+                    </button>
                     <button id="ghost-toggle-btn" class="px-1.5 py-0.5 text-[10px] rounded border border-slate-200 text-slate-500 hover:bg-slate-200/60 transition cursor-pointer" title="開啟後滑鼠移開自動變半透明">
                         幽靈:關
                     </button>
@@ -249,6 +249,7 @@
         const TOPIC_PREFIX = 'focustimer/stealth-ttt/v3/';
 
         let mqttClient = null;
+        let localChannel = null;
         let isBrokerConnected = false;
         const clientId = 'usr_' + Math.random().toString(36).substring(2, 10);
 
@@ -263,35 +264,43 @@
         let pomodoroInterval = null;
         let pomodoroSeconds = 25 * 60 - 2;
 
-        // DOM 元素參照
+        // DOM 元素參照與跨視窗查找輔助函式
         const connDot = document.getElementById('conn-dot');
         const connText = document.getElementById('conn-text');
         const lobbyView = document.getElementById('lobby-view');
-        const lobbyMsg = document.getElementById('lobby-msg');
         const pipHostWrapper = document.getElementById('pip-host-wrapper');
-        const widgetCard = document.getElementById('widget-card');
         const pipActivePlaceholder = document.getElementById('pip-active-placeholder');
+        const widgetCard = document.getElementById('widget-card');
+        const lobbyMsg = document.getElementById('lobby-msg');
 
-        // 顯示 Toast 提示
-        function showToast(text) {
-            const toast = document.getElementById('toast-msg');
-            toast.textContent = text;
-            toast.classList.remove('opacity-0');
-            setTimeout(() => toast.classList.add('opacity-0'), 2000);
+        function getEl(id) {
+            return document.getElementById(id) || (pipWindow ? pipWindow.document.getElementById(id) : null);
         }
 
-        // 顯示大廳錯誤訊息
+        function getAllEl(selector) {
+            const mainEls = Array.from(document.querySelectorAll(selector));
+            if (mainEls.length > 0) return mainEls;
+            return pipWindow ? Array.from(pipWindow.document.querySelectorAll(selector)) : [];
+        }
+
         function showLobbyError(msg) {
             lobbyMsg.textContent = msg;
             lobbyMsg.classList.remove('hidden');
         }
 
-        // 初始化 WSS 連線（支援主備援自動切換）
+        function showToast(msg) {
+            const toast = document.getElementById('toast-msg');
+            if (!toast) return;
+            toast.textContent = msg;
+            toast.classList.remove('opacity-0');
+            clearTimeout(window._toastTimer);
+            window._toastTimer = setTimeout(() => toast.classList.add('opacity-0'), 2000);
+        }
+
+        // 初始化 WSS 連線（支援主備援自動切換，並針對沙盒預覽環境提供本機分頁同步降級）
         function initNetwork(brokerIndex = 0) {
             if (typeof mqtt === 'undefined') {
-                connDot.className = 'w-2 h-2 rounded-full bg-rose-500';
-                connText.textContent = '網路模組載入失敗';
-                showLobbyError('無法載入通訊元件，請確認網路連線。');
+                enableLocalFallbackMode('離線/同機分頁模式');
                 return;
             }
 
@@ -299,12 +308,18 @@
             connDot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
             connText.textContent = '連接加密通道中...';
 
-            mqttClient = mqtt.connect(brokerUrl, {
-                clientId,
-                clean: true,
-                connectTimeout: 8000,
-                reconnectPeriod: 3000
-            });
+            try {
+                mqttClient = mqtt.connect(brokerUrl, {
+                    clientId,
+                    clean: true,
+                    connectTimeout: 8000,
+                    reconnectPeriod: 3000
+                });
+            } catch (secErr) {
+                console.warn('WebSocket blocked by sandbox CSP:', secErr);
+                enableLocalFallbackMode('預覽沙盒模式 (支援同瀏覽器多分頁測試)');
+                return;
+            }
 
             mqttClient.on('connect', () => {
                 isBrokerConnected = true;
@@ -322,6 +337,13 @@
 
             mqttClient.on('error', (err) => {
                 console.warn('Broker error:', err);
+                const errStr = String(err && err.message ? err.message : err);
+                if (errStr.includes('SecurityError') || errStr.includes('not allowed')) {
+                    try { mqttClient.end(true); } catch (e) {}
+                    mqttClient = null;
+                    enableLocalFallbackMode('預覽沙盒模式 (支援同瀏覽器多分頁測試)');
+                    return;
+                }
                 if (!isBrokerConnected && brokerIndex + 1 < BROKERS.length) {
                     mqttClient.end(true);
                     initNetwork(brokerIndex + 1);
@@ -329,9 +351,11 @@
             });
 
             mqttClient.on('offline', () => {
-                isBrokerConnected = false;
-                connDot.className = 'w-2 h-2 rounded-full bg-amber-500';
-                connText.textContent = '通道重連中...';
+                if (!localChannel) {
+                    isBrokerConnected = false;
+                    connDot.className = 'w-2 h-2 rounded-full bg-amber-500';
+                    connText.textContent = '通道重連中...';
+                }
             });
 
             // 接收同房間的同步訊息
@@ -344,6 +368,29 @@
                     console.error('Invalid payload:', e);
                 }
             });
+        }
+
+        // 當外部 WebSocket 受限於預覽沙盒 (Canvas CSP) 時，啟用 BroadcastChannel 讓同一瀏覽器開兩個分頁也能測試對戰
+        function enableLocalFallbackMode(label) {
+            isBrokerConnected = true;
+            connDot.className = 'w-2 h-2 rounded-full bg-blue-500';
+            connText.textContent = label || '同機分頁同步模式';
+
+            if (!localChannel && 'BroadcastChannel' in window) {
+                localChannel = new BroadcastChannel('focustimer_ttt_local_sync');
+                localChannel.onmessage = (event) => {
+                    const { roomId, payload } = event.data || {};
+                    if (currentRoomId && roomId === currentRoomId && payload) {
+                        handleIncomingMessage(payload);
+                    }
+                };
+            }
+
+            if (currentRoomId) {
+                publishEvent({ type: 'SYNC_REQ', sender: clientId });
+            } else {
+                checkSavedSession();
+            }
         }
 
         // 檢查是否為重新整理頁面，自動接回原房間
@@ -376,17 +423,23 @@
         }
 
         function subscribeRoomTopic(code) {
-            if (!mqttClient || !isBrokerConnected) return;
-            mqttClient.subscribe(TOPIC_PREFIX + code, { qos: 1 });
+            if (mqttClient && mqttClient.connected) {
+                mqttClient.subscribe(TOPIC_PREFIX + code, { qos: 1 });
+            }
         }
 
         function publishEvent(dataObj, retain = false) {
-            if (!mqttClient || !isBrokerConnected || !currentRoomId) return;
-            mqttClient.publish(
-                TOPIC_PREFIX + currentRoomId,
-                JSON.stringify(dataObj),
-                { qos: 1, retain }
-            );
+            if (!isBrokerConnected || !currentRoomId) return;
+            if (mqttClient && mqttClient.connected) {
+                mqttClient.publish(
+                    TOPIC_PREFIX + currentRoomId,
+                    JSON.stringify(dataObj),
+                    { qos: 1, retain }
+                );
+            }
+            if (localChannel) {
+                localChannel.postMessage({ roomId: currentRoomId, payload: dataObj });
+            }
         }
 
         // 處理收到的同步事件
@@ -487,7 +540,8 @@
 
             lobbyView.classList.add('hidden');
             pipHostWrapper.classList.remove('hidden');
-            document.getElementById('display-room-id').textContent = `ID: ${code}`;
+            const roomIdEl = getEl('display-room-id');
+            if (roomIdEl) roomIdEl.textContent = `ID: ${code}`;
 
             subscribeRoomTopic(code);
             renderGameState();
@@ -640,25 +694,37 @@
             showToast(`已複製節點代碼：${currentRoomId}`);
         });
 
+        // 手動觸發重新同步盤面
+        document.getElementById('sync-now-btn').addEventListener('click', () => {
+            if (!currentRoomId || !isBrokerConnected) return;
+            publishEvent({ type: 'SYNC_REQ', sender: clientId });
+            showToast('已發送同步請求');
+        });
+
         // ==========================================
         // 4. 畫面渲染與無聲提醒邏輯
         // ==========================================
         function renderGameState() {
             if (!roomData) return;
 
-            // 更新角色徽章與比數
-            const roleBadge = document.getElementById('my-role-badge');
-            roleBadge.textContent = `你是 ${myRole}`;
-            roleBadge.className = myRole === 'X'
-                ? 'px-1.5 py-0.5 rounded bg-slate-800 text-white font-mono-num font-semibold text-[11px]'
-                : 'px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-mono-num font-semibold text-[11px]';
+            // 更新角色徽章與比數（使用跨視窗查找器 getEl）
+            const roleBadge = getEl('my-role-badge');
+            if (roleBadge) {
+                roleBadge.textContent = `你是 ${myRole}`;
+                roleBadge.className = myRole === 'X'
+                    ? 'px-1.5 py-0.5 rounded bg-slate-800 text-white font-mono-num font-semibold text-[11px]'
+                    : 'px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-mono-num font-semibold text-[11px]';
+            }
 
-            document.getElementById('score-x').textContent = roomData.scores?.X ?? 0;
-            document.getElementById('score-o').textContent = roomData.scores?.O ?? 0;
-            document.getElementById('score-d').textContent = roomData.scores?.D ?? 0;
+            const scoreX = getEl('score-x');
+            const scoreO = getEl('score-o');
+            const scoreD = getEl('score-d');
+            if (scoreX) scoreX.textContent = roomData.scores?.X ?? 0;
+            if (scoreO) scoreO.textContent = roomData.scores?.O ?? 0;
+            if (scoreD) scoreD.textContent = roomData.scores?.D ?? 0;
 
-            // 渲染 9 宮格
-            const cells = document.querySelectorAll('#board-grid .board-cell');
+            // 渲染 9 宮格（使用跨視窗查找器 getAllEl）
+            const cells = getAllEl('#board-grid .board-cell');
             const winLine = roomData.winLine || [];
 
             cells.forEach((cell, idx) => {
@@ -681,9 +747,11 @@
             });
 
             // 狀態文字與無聲呼吸燈提醒
-            const statusText = document.getElementById('game-status-text');
-            const turnDot = document.getElementById('turn-indicator-dot');
+            const statusText = getEl('game-status-text');
+            const turnDot = getEl('turn-indicator-dot');
             const isMyTurn = !roomData.winner && roomData.turn === myRole;
+
+            if (!statusText || !turnDot) return;
 
             if (roomData.winner) {
                 widgetCard.classList.remove('my-turn-glow');
@@ -740,9 +808,10 @@
         // ==========================================
         function toggleBossMode(forceState) {
             isBossMode = typeof forceState === 'boolean' ? forceState : !isBossMode;
-            const gameView = document.getElementById('game-view');
-            const bossView = document.getElementById('boss-view');
-            const bossBtn = document.getElementById('boss-key-btn');
+            const gameView = getEl('game-view');
+            const bossView = getEl('boss-view');
+            const bossBtn = getEl('boss-key-btn');
+            if (!gameView || !bossView || !bossBtn) return;
 
             if (isBossMode) {
                 gameView.classList.add('hidden');
@@ -766,7 +835,7 @@
                 if (pomodoroSeconds > 0) pomodoroSeconds--;
                 const m = String(Math.floor(pomodoroSeconds / 60)).padStart(2, '0');
                 const s = String(pomodoroSeconds % 60).padStart(2, '0');
-                const clockEl = document.getElementById('pomodoro-clock');
+                const clockEl = getEl('pomodoro-clock');
                 if (clockEl) clockEl.textContent = `${m}:${s}`;
             }, 1000);
         }
@@ -926,10 +995,10 @@
 
                 // 設定 PiP 視窗內部排版
                 pipWindow.document.body.className = 'bg-slate-100 p-1.5 flex items-center justify-center min-h-screen overflow-hidden select-none';
-
-                // 將整個遊戲卡片 DOM 搬移至 PiP 視窗（事件監聽器與 Firestore 綁定會完整保留！）
+                // 將整個遊戲卡片 DOM 搬移至 PiP 視窗（事件監聽器與通道綁定會完整保留）
                 pipWindow.document.body.appendChild(widgetCard);
                 widgetCard.classList.add('w-full');
+                renderGameState();
 
                 // 在 PiP 視窗內也綁定 ESC 老闆鍵
                 pipWindow.addEventListener('keydown', (e) => {
