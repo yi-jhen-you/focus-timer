@@ -1,0 +1,977 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FocusTimer - 個人專注與排程監控</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        /* 全域與商務極簡風格設定 */
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: #f8fafc;
+            color: #1e293b;
+            user-select: none;
+        }
+        .font-mono-num {
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        /* 輪到自己時的無聲呼吸燈微光提示 */
+        @keyframes subtlePulse {
+            0%, 100% {
+                box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.3), 0 4px 12px rgba(59, 130, 246, 0.08);
+                border-color: #93c5fd;
+            }
+            50% {
+                box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.5), 0 4px 20px rgba(59, 130, 246, 0.25);
+                border-color: #3b82f6;
+            }
+        }
+        .my-turn-glow {
+            animation: subtlePulse 2.2s infinite ease-in-out;
+        }
+
+        /* 幽靈半透明模式（滑鼠移開時降低存在感） */
+        .ghost-mode {
+            opacity: 0.32;
+            transition: opacity 0.25s ease-in-out;
+        }
+        .ghost-mode:hover {
+            opacity: 1 !important;
+        }
+
+        /* 棋盤格線與點擊回饋 */
+        .board-cell {
+            transition: background-color 0.15s ease, transform 0.1s ease;
+        }
+        .board-cell:active:not(:disabled) {
+            transform: scale(0.95);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-4 bg-slate-100 text-slate-800">
+
+    <!-- 頂部低調狀態列（偽裝成系統工具列） -->
+    <header class="w-full max-w-md mb-4 flex items-center justify-between text-xs text-slate-500 px-1">
+        <div class="flex items-center gap-2">
+            <span id="conn-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+            <span id="conn-text" class="font-medium">初始化連線中...</span>
+        </div>
+        <div class="flex items-center gap-3">
+            <span class="hidden sm:inline text-slate-400">按 <kbd class="px-1.5 py-0.5 bg-white border border-slate-200 rounded text-[10px] font-mono-num">ESC</kbd> 切換偽裝</span>
+            <button id="pip-btn" class="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white rounded-md font-medium transition shadow-sm text-xs cursor-pointer" title="彈出置頂小視窗，切換到 Excel/Word 也不會被蓋住">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+                <span>開啟置頂懸浮 (PiP)</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- 主視窗容器：大廳設定區（尚未加入房間時顯示） -->
+    <main id="lobby-view" class="w-full max-w-md bg-white rounded-xl shadow-sm border border-slate-200 p-6 transition-all">
+        <div class="border-b border-slate-100 pb-4 mb-5">
+            <div class="flex items-center justify-between">
+                <h1 class="text-base font-semibold text-slate-800 tracking-tight">工作區同步節點設定</h1>
+                <span class="text-[11px] font-mono-num bg-slate-100 text-slate-500 px-2 py-0.5 rounded">v2.4.1</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-1">建立或輸入專案代碼以同步雙人工作進度（支援跨視窗懸浮）。</p>
+        </div>
+
+        <!-- 建立新房間 -->
+        <div class="space-y-4">
+            <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1.5">建立新工作節點（房主執 X 先手）</label>
+                <div class="flex gap-2">
+                    <input id="custom-room-input" type="text" maxlength="8" placeholder="留空自動生成 5 碼代碼" class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 font-mono-num uppercase">
+                    <button id="create-room-btn" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium rounded-lg transition cursor-pointer whitespace-nowrap">
+                        建立節點
+                    </button>
+                </div>
+            </div>
+
+            <div class="relative flex py-1 items-center">
+                <div class="flex-grow border-t border-slate-100"></div>
+                <span class="flex-shrink mx-3 text-[11px] text-slate-400">或加入現有節點</span>
+                <div class="flex-grow border-t border-slate-100"></div>
+            </div>
+
+            <!-- 加入現有房間 -->
+            <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1.5">輸入夥伴提供的節點代碼（加入者執 O）</label>
+                <div class="flex gap-2">
+                    <input id="join-room-input" type="text" maxlength="8" placeholder="例如：A8K2P" class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 font-mono-num uppercase">
+                    <button id="join-room-btn" class="px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-medium rounded-lg transition cursor-pointer whitespace-nowrap">
+                        連線加入
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 訊息提示框（取代 alert） -->
+        <div id="lobby-msg" class="hidden mt-4 p-2.5 rounded-lg text-xs bg-rose-50 text-rose-600 border border-rose-100"></div>
+    </main>
+
+    <!-- 遊戲與懸浮核心容器（此區塊可完整搬移至 Document PiP 視窗中） -->
+    <div id="pip-host-wrapper" class="w-full max-w-xs hidden">
+        <div id="widget-card" class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden transition-all duration-200">
+            
+            <!-- 視窗頂部極簡控制列 -->
+            <div class="bg-slate-50 border-b border-slate-100 px-3 py-2 flex items-center justify-between">
+                <div class="flex items-center gap-1.5">
+                    <span id="turn-indicator-dot" class="w-2 h-2 rounded-full bg-slate-300"></span>
+                    <span class="text-[11px] font-mono-num font-semibold text-slate-600" id="display-room-id">ID: ----</span>
+                    <button id="copy-id-btn" class="text-slate-400 hover:text-slate-600 p-0.5 rounded transition cursor-pointer" title="複製代碼與連結">
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
+                    </button>
+                </div>
+
+                <!-- 摸魚輔助按鈕組：幽靈模式 + 老闆鍵 -->
+                <div class="flex items-center gap-1">
+                    <button id="ghost-toggle-btn" class="px-1.5 py-0.5 text-[10px] rounded border border-slate-200 text-slate-500 hover:bg-slate-200/60 transition cursor-pointer" title="開啟後滑鼠移開自動變半透明">
+                        幽靈:關
+                    </button>
+                    <button id="boss-key-btn" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-200/70 hover:bg-slate-300 text-slate-700 font-medium transition cursor-pointer" title="老闆鍵 (快捷鍵 ESC)">
+                        偽裝
+                    </button>
+                </div>
+            </div>
+
+            <!-- 視圖 1：正常井字遊戲介面 -->
+            <div id="game-view" class="p-3">
+                <!-- 狀態與比數列 -->
+                <div class="flex items-center justify-between mb-2.5 text-xs">
+                    <div class="flex items-center gap-1.5">
+                        <span id="my-role-badge" class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num font-semibold text-[11px]">你是 X</span>
+                        <span id="game-status-text" class="font-medium text-slate-700 truncate max-w-[115px]">等待對手...</span>
+                    </div>
+                    <div class="font-mono-num text-[11px] text-slate-500 bg-slate-50 px-2 py-0.5 rounded border border-slate-100" title="X勝 : O勝 : 平手">
+                        <span id="score-x" class="font-semibold text-slate-700">0</span>:<span id="score-o" class="font-semibold text-slate-700">0</span>:<span id="score-d">0</span>
+                    </div>
+                </div>
+
+                <!-- 3x3 井字棋盤 -->
+                <div id="board-grid" class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1.5 rounded-lg aspect-square">
+                    <!-- 9 個格子由 JS 動態綁定與更新 -->
+                    <button data-idx="0" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="1" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="2" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="3" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="4" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="5" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="6" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="7" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                    <button data-idx="8" class="board-cell bg-white hover:bg-slate-50 rounded-md flex items-center justify-center text-2xl font-mono-num font-bold text-slate-700 shadow-2xs cursor-pointer"></button>
+                </div>
+
+                <!-- 底部操作列 -->
+                <div class="mt-2.5 flex items-center justify-between gap-1.5">
+                    <button id="leave-room-btn" class="px-2 py-1 text-[11px] text-slate-400 hover:text-slate-600 rounded transition cursor-pointer">
+                        離開
+                    </button>
+                    <div class="flex items-center gap-1.5">
+                        <button id="swap-role-btn" class="px-2 py-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-600 rounded font-medium transition cursor-pointer" title="與對手交換 X / O">
+                            換邊
+                        </button>
+                        <button id="reset-board-btn" class="px-2.5 py-1 text-[11px] bg-slate-800 hover:bg-slate-700 text-white rounded font-medium transition cursor-pointer">
+                            新的一局
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 視圖 2：老闆鍵偽裝介面（番茄鐘與系統資源監控） -->
+            <div id="boss-view" class="hidden p-4 bg-white">
+                <div class="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+                    <span>POMODORO FOCUS</span>
+                    <span class="text-emerald-600 font-medium">● 專注計時中</span>
+                </div>
+                <div class="text-center py-3 bg-slate-50 rounded-lg border border-slate-100 mb-3">
+                    <div id="pomodoro-clock" class="text-3xl font-mono-num font-semibold text-slate-700 tracking-wider">24:58</div>
+                    <div class="text-[11px] text-slate-400 mt-1">階段目標：Q4 數據核對與報表整理</div>
+                </div>
+                <!-- 偽裝系統負載條 -->
+                <div class="space-y-2 text-[10px] text-slate-500 font-mono-num">
+                    <div>
+                        <div class="flex justify-between mb-0.5"><span>SYNC_THREAD</span><span>14.2%</span></div>
+                        <div class="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden"><div class="bg-slate-400 h-full w-[14%]"></div></div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between mb-0.5"><span>MEM_CACHE</span><span>38.6%</span></div>
+                        <div class="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden"><div class="bg-slate-400 h-full w-[38%]"></div></div>
+                    </div>
+                </div>
+                <div class="mt-3 text-center">
+                    <button id="unboss-btn" class="text-[10px] text-slate-300 hover:text-slate-500 transition cursor-pointer">
+                        點擊此處或按 ESC 返回
+                    </button>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <!-- 主視窗在 PiP 開啟時的占位提示 -->
+    <div id="pip-active-placeholder" class="hidden w-full max-w-xs bg-white rounded-xl border border-dashed border-slate-300 p-6 text-center">
+        <div id="pip-placeholder-title" class="text-xs font-medium text-slate-600 mb-1">懸浮視窗已獨立置頂顯示</div>
+        <p id="pip-placeholder-desc" class="text-[11px] text-slate-400 mb-3">你現在可以切換到 Excel 或其他視窗，小棋盤會保持在最上層。</p>
+        <button id="restore-from-pip-btn" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium transition cursor-pointer">
+            收回至主視窗
+        </button>
+    </div>
+
+    <!-- 預覽 iframe 環境專用的頁面內可拖曳迷你浮動容器（Fallback） -->
+    <div id="fallback-floating-box" class="hidden fixed bottom-5 right-5 z-40 w-[235px] shadow-2xl rounded-xl">
+        <div id="fallback-drag-handle" class="bg-slate-800 text-white text-[10px] px-3 py-1 rounded-t-xl flex items-center justify-between cursor-move" title="按住此列可自由拖曳位置">
+            <span>⋮⋮ 模擬懸浮模式 (預覽環境)</span>
+            <button id="close-fallback-btn" class="hover:text-slate-300 cursor-pointer">✕</button>
+        </div>
+        <div id="fallback-widget-slot"></div>
+    </div>
+
+    <!-- 全域輕量提示 Toast -->
+    <div id="toast-msg" class="fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-800 text-white text-xs px-3.5 py-2 rounded-lg shadow-lg opacity-0 pointer-events-none transition-opacity duration-200 z-50">
+        已複製代碼
+    </div>
+
+    <!-- MQTT over WSS (HTTPS 443 埠) 免帳號即時通訊庫與核心遊戲邏輯 -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <script>
+        // ==========================================
+        // 1. 免帳號公共 WSS 即時通道初始化（走 443 埠穿透公司內網）
+        // ==========================================
+        const BROKERS = [
+            'wss://broker.emqx.io:8084/mqtt',
+            'wss://broker.hivemq.com:8884/mqtt'
+        ];
+        const TOPIC_PREFIX = 'focustimer/stealth-ttt/v3/';
+
+        let mqttClient = null;
+        let isBrokerConnected = false;
+        const clientId = 'usr_' + Math.random().toString(36).substring(2, 10);
+
+        // 狀態變數
+        let currentRoomId = null;
+        let myRole = 'X'; // 'X' 或 'O'
+        let roomData = null;
+        let isBossMode = false;
+        let isGhostMode = false;
+        let pipWindow = null;
+        let titleBlinkInterval = null;
+        let pomodoroInterval = null;
+        let pomodoroSeconds = 25 * 60 - 2;
+
+        // DOM 元素參照
+        const connDot = document.getElementById('conn-dot');
+        const connText = document.getElementById('conn-text');
+        const lobbyView = document.getElementById('lobby-view');
+        const lobbyMsg = document.getElementById('lobby-msg');
+        const pipHostWrapper = document.getElementById('pip-host-wrapper');
+        const widgetCard = document.getElementById('widget-card');
+        const pipActivePlaceholder = document.getElementById('pip-active-placeholder');
+
+        // 顯示 Toast 提示
+        function showToast(text) {
+            const toast = document.getElementById('toast-msg');
+            toast.textContent = text;
+            toast.classList.remove('opacity-0');
+            setTimeout(() => toast.classList.add('opacity-0'), 2000);
+        }
+
+        // 顯示大廳錯誤訊息
+        function showLobbyError(msg) {
+            lobbyMsg.textContent = msg;
+            lobbyMsg.classList.remove('hidden');
+        }
+
+        // 初始化 WSS 連線（支援主備援自動切換）
+        function initNetwork(brokerIndex = 0) {
+            if (typeof mqtt === 'undefined') {
+                connDot.className = 'w-2 h-2 rounded-full bg-rose-500';
+                connText.textContent = '網路模組載入失敗';
+                showLobbyError('無法載入通訊元件，請確認網路連線。');
+                return;
+            }
+
+            const brokerUrl = BROKERS[brokerIndex % BROKERS.length];
+            connDot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+            connText.textContent = '連接加密通道中...';
+
+            mqttClient = mqtt.connect(brokerUrl, {
+                clientId,
+                clean: true,
+                connectTimeout: 8000,
+                reconnectPeriod: 3000
+            });
+
+            mqttClient.on('connect', () => {
+                isBrokerConnected = true;
+                connDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+                connText.textContent = '免帳號通道已就緒';
+
+                // 若已在房間內（斷線重連或重新整理），自動重新訂閱並請求最新盤面
+                if (currentRoomId) {
+                    subscribeRoomTopic(currentRoomId);
+                    publishEvent({ type: 'SYNC_REQ', sender: clientId });
+                } else {
+                    checkSavedSession();
+                }
+            });
+
+            mqttClient.on('error', (err) => {
+                console.warn('Broker error:', err);
+                if (!isBrokerConnected && brokerIndex + 1 < BROKERS.length) {
+                    mqttClient.end(true);
+                    initNetwork(brokerIndex + 1);
+                }
+            });
+
+            mqttClient.on('offline', () => {
+                isBrokerConnected = false;
+                connDot.className = 'w-2 h-2 rounded-full bg-amber-500';
+                connText.textContent = '通道重連中...';
+            });
+
+            // 接收同房間的同步訊息
+            mqttClient.on('message', (topic, payload) => {
+                if (!currentRoomId || topic !== TOPIC_PREFIX + currentRoomId) return;
+                try {
+                    const msg = JSON.parse(payload.toString());
+                    handleIncomingMessage(msg);
+                } catch (e) {
+                    console.error('Invalid payload:', e);
+                }
+            });
+        }
+
+        // 檢查是否為重新整理頁面，自動接回原房間
+        function checkSavedSession() {
+            const urlParams = new URLSearchParams(window.location.search);
+            let savedRoom = urlParams.get('room');
+            let savedRole = urlParams.get('role');
+            if (!savedRoom) {
+                try {
+                    savedRoom = sessionStorage.getItem('ttt_room');
+                    savedRole = sessionStorage.getItem('ttt_role');
+                } catch (e) {}
+            }
+            if (savedRoom) {
+                document.getElementById('join-room-input').value = savedRoom.toUpperCase();
+                joinRoomFlow(savedRoom.toUpperCase(), savedRole || 'O');
+            }
+        }
+
+        // ==========================================
+        // 2. 房間建立、加入與無伺服器狀態同步
+        // ==========================================
+        function generateRoomCode() {
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            let code = '';
+            for (let i = 0; i < 5; i++) {
+                code += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+            return code;
+        }
+
+        function subscribeRoomTopic(code) {
+            if (!mqttClient || !isBrokerConnected) return;
+            mqttClient.subscribe(TOPIC_PREFIX + code, { qos: 1 });
+        }
+
+        function publishEvent(dataObj, retain = false) {
+            if (!mqttClient || !isBrokerConnected || !currentRoomId) return;
+            mqttClient.publish(
+                TOPIC_PREFIX + currentRoomId,
+                JSON.stringify(dataObj),
+                { qos: 1, retain }
+            );
+        }
+
+        // 處理收到的同步事件
+        function handleIncomingMessage(msg) {
+            // 1. 對方剛加入，請求目前最新棋盤狀態 -> 若我有資料就廣播出去
+            if (msg.type === 'SYNC_REQ' && msg.sender !== clientId) {
+                if (roomData) {
+                    publishEvent({
+                        type: 'STATE_UPDATE',
+                        sender: clientId,
+                        state: roomData
+                    });
+                }
+                return;
+            }
+
+            // 2. 收到最新棋盤狀態（落子、新局、或初始同步）
+            if (msg.type === 'STATE_UPDATE' && msg.state) {
+                // 避免舊時間戳覆蓋新狀態
+                if (!roomData || msg.state.updatedAt >= roomData.updatedAt) {
+                    roomData = msg.state;
+                    renderGameState();
+                }
+            }
+        }
+
+        // 建立新房間（房主執 X）
+        document.getElementById('create-room-btn').addEventListener('click', () => {
+            if (!isBrokerConnected) return showLobbyError('通道尚未就緒，請稍候 1~2 秒再試。');
+            lobbyMsg.classList.add('hidden');
+
+            let code = document.getElementById('custom-room-input').value.trim().toUpperCase();
+            if (!code) {
+                code = generateRoomCode();
+            } else if (!/^[A-Z0-9]{2,8}$/.test(code)) {
+                return showLobbyError('代碼請使用 2~8 碼英數字。');
+            }
+
+            const initialState = {
+                roomId: code,
+                board: Array(9).fill(''),
+                turn: 'X',
+                winner: null,
+                winLine: [],
+                scores: { X: 0, O: 0, D: 0 },
+                updatedAt: Date.now()
+            };
+
+            enterRoom(code, 'X', initialState);
+            // 發布初始狀態（啟用 retain 讓晚幾秒加入的朋友也能直接拉到最新盤面）
+            publishEvent({ type: 'STATE_UPDATE', sender: clientId, state: initialState }, true);
+        });
+
+        // 加入現有房間按鈕（加入者執 O）
+        document.getElementById('join-room-btn').addEventListener('click', () => {
+            const code = document.getElementById('join-room-input').value.trim().toUpperCase();
+            if (!code) return showLobbyError('請輸入節點代碼。');
+            joinRoomFlow(code, 'O');
+        });
+
+        function joinRoomFlow(code, role) {
+            if (!isBrokerConnected) return showLobbyError('通道尚未就緒，請稍候再試。');
+            lobbyMsg.classList.add('hidden');
+
+            // 先給一份預設空盤面，訂閱後會立刻收到保留訊息或房主回傳的最新狀態
+            const fallbackState = {
+                roomId: code,
+                board: Array(9).fill(''),
+                turn: 'X',
+                winner: null,
+                winLine: [],
+                scores: { X: 0, O: 0, D: 0 },
+                updatedAt: 0
+            };
+
+            enterRoom(code, role, fallbackState);
+            publishEvent({ type: 'SYNC_REQ', sender: clientId });
+        }
+
+        // 進入房間並訂閱頻道
+        function enterRoom(code, role, initialState) {
+            if (currentRoomId && mqttClient) {
+                mqttClient.unsubscribe(TOPIC_PREFIX + currentRoomId);
+            }
+
+            currentRoomId = code;
+            myRole = role;
+            roomData = initialState;
+
+            try {
+                sessionStorage.setItem('ttt_room', code);
+                sessionStorage.setItem('ttt_role', role);
+                if (window.location.protocol !== 'blob:') {
+                    const newUrl = `${window.location.pathname}?room=${code}&role=${role}`;
+                    window.history.replaceState({}, '', newUrl);
+                }
+            } catch (e) {}
+
+            lobbyView.classList.add('hidden');
+            pipHostWrapper.classList.remove('hidden');
+            document.getElementById('display-room-id').textContent = `ID: ${code}`;
+
+            subscribeRoomTopic(code);
+            renderGameState();
+        }
+
+        // 離開房間
+        function leaveRoom() {
+            if (currentRoomId && mqttClient && isBrokerConnected) {
+                mqttClient.unsubscribe(TOPIC_PREFIX + currentRoomId);
+            }
+            currentRoomId = null;
+            roomData = null;
+            stopTitleBlink();
+            widgetCard.classList.remove('my-turn-glow');
+            try {
+                sessionStorage.removeItem('ttt_room');
+                sessionStorage.removeItem('ttt_role');
+                if (window.location.protocol !== 'blob:') {
+                    window.history.replaceState({}, '', window.location.pathname);
+                }
+            } catch (e) {}
+
+            if (pipWindow) {
+                pipWindow.close();
+            }
+            if (isFallbackFloating) {
+                disableFallbackFloating();
+            }
+            pipHostWrapper.classList.add('hidden');
+            pipActivePlaceholder.classList.add('hidden');
+            lobbyView.classList.remove('hidden');
+        }
+
+        document.getElementById('leave-room-btn').addEventListener('click', leaveRoom);
+
+        // ==========================================
+        // 3. 井字遊戲規則與操作邏輯
+        // ==========================================
+        const WIN_PATTERNS = [
+            [0, 1, 2], [3, 4, 5], [6, 7, 8], // 橫排
+            [0, 3, 6], [1, 4, 7], [2, 5, 8], // 直排
+            [0, 4, 8], [2, 4, 6]             // 斜線
+        ];
+
+        function checkWinner(board) {
+            for (const pattern of WIN_PATTERNS) {
+                const [a, b, c] = pattern;
+                if (board[a] && board[a] === board[b] && board[a] === board[c]) {
+                    return { winner: board[a], line: pattern };
+                }
+            }
+            if (!board.includes('')) {
+                return { winner: 'DRAW', line: [] };
+            }
+            return null;
+        }
+
+        // 點擊棋盤格子下棋
+        document.getElementById('board-grid').addEventListener('click', (e) => {
+            const btn = e.target.closest('.board-cell');
+            if (!btn || !roomData || !currentRoomId || isBossMode) return;
+            if (!isBrokerConnected) return showToast('通道重連中，請稍候');
+
+            const idx = parseInt(btn.dataset.idx, 10);
+
+            if (roomData.winner) return;
+            if (roomData.turn !== myRole) {
+                showToast('請等待對方落子');
+                return;
+            }
+            if (roomData.board[idx] !== '') return;
+
+            const newBoard = [...roomData.board];
+            newBoard[idx] = myRole;
+
+            const result = checkWinner(newBoard);
+            const nextTurn = myRole === 'X' ? 'O' : 'X';
+            const newScores = { ...roomData.scores };
+
+            let winnerVal = null;
+            let winLineVal = [];
+
+            if (result) {
+                winnerVal = result.winner;
+                winLineVal = result.line;
+                if (winnerVal === 'X') newScores.X += 1;
+                else if (winnerVal === 'O') newScores.O += 1;
+                else if (winnerVal === 'DRAW') newScores.D += 1;
+            }
+
+            const nextState = {
+                ...roomData,
+                board: newBoard,
+                turn: nextTurn,
+                winner: winnerVal,
+                winLine: winLineVal,
+                scores: newScores,
+                updatedAt: Date.now()
+            };
+
+            // 樂觀本地更新 + 廣播給對手（並更新 retain 最新狀態）
+            roomData = nextState;
+            renderGameState();
+            publishEvent({ type: 'STATE_UPDATE', sender: clientId, state: nextState }, true);
+        });
+
+        // 重新開始新的一局
+        document.getElementById('reset-board-btn').addEventListener('click', () => {
+            if (!currentRoomId || !roomData) return;
+            if (!isBrokerConnected) return showToast('通道重連中，請稍候');
+
+            const nextState = {
+                ...roomData,
+                board: Array(9).fill(''),
+                turn: 'X',
+                winner: null,
+                winLine: [],
+                updatedAt: Date.now()
+            };
+
+            roomData = nextState;
+            renderGameState();
+            publishEvent({ type: 'STATE_UPDATE', sender: clientId, state: nextState }, true);
+        });
+
+        // 交換先後手 (X / O)
+        document.getElementById('swap-role-btn').addEventListener('click', () => {
+            if (!currentRoomId || !roomData) return;
+            myRole = myRole === 'X' ? 'O' : 'X';
+            try {
+                sessionStorage.setItem('ttt_role', myRole);
+                if (window.location.protocol !== 'blob:') {
+                    const newUrl = `${window.location.pathname}?room=${currentRoomId}&role=${myRole}`;
+                    window.history.replaceState({}, '', newUrl);
+                }
+            } catch (e) {}
+            renderGameState();
+            showToast(`已切換為執 ${myRole}`);
+        });
+
+        // 複製房間代碼（相容 iframe 與本機環境）
+        document.getElementById('copy-id-btn').addEventListener('click', () => {
+            if (!currentRoomId) return;
+            const tempInput = document.createElement('input');
+            tempInput.value = currentRoomId;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+            showToast(`已複製節點代碼：${currentRoomId}`);
+        });
+
+        // ==========================================
+        // 4. 畫面渲染與無聲提醒邏輯
+        // ==========================================
+        function renderGameState() {
+            if (!roomData) return;
+
+            // 更新角色徽章與比數
+            const roleBadge = document.getElementById('my-role-badge');
+            roleBadge.textContent = `你是 ${myRole}`;
+            roleBadge.className = myRole === 'X'
+                ? 'px-1.5 py-0.5 rounded bg-slate-800 text-white font-mono-num font-semibold text-[11px]'
+                : 'px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-mono-num font-semibold text-[11px]';
+
+            document.getElementById('score-x').textContent = roomData.scores?.X ?? 0;
+            document.getElementById('score-o').textContent = roomData.scores?.O ?? 0;
+            document.getElementById('score-d').textContent = roomData.scores?.D ?? 0;
+
+            // 渲染 9 宮格
+            const cells = document.querySelectorAll('#board-grid .board-cell');
+            const winLine = roomData.winLine || [];
+
+            cells.forEach((cell, idx) => {
+                const val = roomData.board[idx];
+                cell.textContent = val;
+
+                // 重置樣式
+                cell.className = 'board-cell rounded-md flex items-center justify-center text-2xl font-mono-num font-bold shadow-2xs cursor-pointer';
+
+                if (winLine.includes(idx)) {
+                    // 連線勝利高亮（低調商務藍底）
+                    cell.classList.add('bg-blue-50', 'text-blue-600', 'ring-1', 'ring-blue-300');
+                } else if (val === 'X') {
+                    cell.classList.add('bg-white', 'text-slate-800');
+                } else if (val === 'O') {
+                    cell.classList.add('bg-white', 'text-blue-600');
+                } else {
+                    cell.classList.add('bg-white', 'hover:bg-slate-50', 'text-slate-700');
+                }
+            });
+
+            // 狀態文字與無聲呼吸燈提醒
+            const statusText = document.getElementById('game-status-text');
+            const turnDot = document.getElementById('turn-indicator-dot');
+            const isMyTurn = !roomData.winner && roomData.turn === myRole;
+
+            if (roomData.winner) {
+                widgetCard.classList.remove('my-turn-glow');
+                stopTitleBlink();
+                turnDot.className = 'w-2 h-2 rounded-full bg-slate-400';
+
+                if (roomData.winner === 'DRAW') {
+                    statusText.textContent = '本局平手';
+                    statusText.className = 'font-medium text-slate-500';
+                } else if (roomData.winner === myRole) {
+                    statusText.textContent = '你贏了！';
+                    statusText.className = 'font-semibold text-blue-600';
+                } else {
+                    statusText.textContent = `對手 (${roomData.winner}) 獲勝`;
+                    statusText.className = 'font-medium text-slate-600';
+                }
+            } else {
+                if (isMyTurn) {
+                    statusText.textContent = '輪到你了';
+                    statusText.className = 'font-semibold text-blue-600';
+                    turnDot.className = 'w-2 h-2 rounded-full bg-blue-500 animate-ping';
+                    widgetCard.classList.add('my-turn-glow');
+                    startTitleBlink();
+                } else {
+                    statusText.textContent = `等待 ${roomData.turn}...`;
+                    statusText.className = 'font-medium text-slate-400';
+                    turnDot.className = 'w-2 h-2 rounded-full bg-slate-300';
+                    widgetCard.classList.remove('my-turn-glow');
+                    stopTitleBlink();
+                }
+            }
+        }
+
+        // 無聲分頁標題閃爍提醒
+        function startTitleBlink() {
+            if (titleBlinkInterval) return;
+            let toggle = false;
+            titleBlinkInterval = setInterval(() => {
+                document.title = toggle ? '(1) 待處理事項 - FocusTimer' : 'FocusTimer - 個人專注與排程監控';
+                toggle = !toggle;
+            }, 1200);
+        }
+
+        function stopTitleBlink() {
+            if (titleBlinkInterval) {
+                clearInterval(titleBlinkInterval);
+                titleBlinkInterval = null;
+            }
+            document.title = 'FocusTimer - 個人專注與排程監控';
+        }
+
+        // ==========================================
+        // 5. 老闆鍵（Boss Key）與幽靈半透明模式
+        // ==========================================
+        function toggleBossMode(forceState) {
+            isBossMode = typeof forceState === 'boolean' ? forceState : !isBossMode;
+            const gameView = document.getElementById('game-view');
+            const bossView = document.getElementById('boss-view');
+            const bossBtn = document.getElementById('boss-key-btn');
+
+            if (isBossMode) {
+                gameView.classList.add('hidden');
+                bossView.classList.remove('hidden');
+                widgetCard.classList.remove('my-turn-glow');
+                bossBtn.textContent = '恢復';
+                stopTitleBlink();
+                startPomodoroTick();
+            } else {
+                bossView.classList.add('hidden');
+                gameView.classList.remove('hidden');
+                bossBtn.textContent = '偽裝';
+                stopPomodoroTick();
+                renderGameState();
+            }
+        }
+
+        function startPomodoroTick() {
+            if (pomodoroInterval) return;
+            pomodoroInterval = setInterval(() => {
+                if (pomodoroSeconds > 0) pomodoroSeconds--;
+                const m = String(Math.floor(pomodoroSeconds / 60)).padStart(2, '0');
+                const s = String(pomodoroSeconds % 60).padStart(2, '0');
+                const clockEl = document.getElementById('pomodoro-clock');
+                if (clockEl) clockEl.textContent = `${m}:${s}`;
+            }, 1000);
+        }
+
+        function stopPomodoroTick() {
+            if (pomodoroInterval) {
+                clearInterval(pomodoroInterval);
+                pomodoroInterval = null;
+            }
+        }
+
+        document.getElementById('boss-key-btn').addEventListener('click', () => toggleBossMode());
+        document.getElementById('unboss-btn').addEventListener('click', () => toggleBossMode(false));
+
+        // 監聽主視窗的 ESC 鍵
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && currentRoomId) {
+                toggleBossMode();
+            }
+        });
+
+        // 幽靈半透明模式切換
+        document.getElementById('ghost-toggle-btn').addEventListener('click', (e) => {
+            isGhostMode = !isGhostMode;
+            const btn = e.currentTarget;
+            if (isGhostMode) {
+                widgetCard.classList.add('ghost-mode');
+                btn.textContent = '幽靈:開';
+                btn.classList.add('bg-slate-800', 'text-white', 'border-slate-800');
+            } else {
+                widgetCard.classList.remove('ghost-mode');
+                btn.textContent = '幽靈:關';
+                btn.classList.remove('bg-slate-800', 'text-white', 'border-slate-800');
+            }
+        });
+
+        // ==========================================
+        // 6. 真正的「跨視窗置頂懸浮」（Document PiP API）
+        // ==========================================
+        // 6. 真正的「跨視窗置頂懸浮」（Document PiP API + iframe 降級支援）
+        // ==========================================
+        const pipBtn = document.getElementById('pip-btn');
+        const restoreFromPipBtn = document.getElementById('restore-from-pip-btn');
+        const fallbackFloatingBox = document.getElementById('fallback-floating-box');
+        const fallbackWidgetSlot = document.getElementById('fallback-widget-slot');
+        const fallbackDragHandle = document.getElementById('fallback-drag-handle');
+        let isFallbackFloating = false;
+
+        // 啟動預覽環境專用的「頁面內可拖曳懸浮」
+        function enableFallbackFloating(reasonText) {
+            if (isFallbackFloating) return;
+            isFallbackFloating = true;
+
+            fallbackWidgetSlot.appendChild(widgetCard);
+            widgetCard.classList.remove('rounded-xl');
+            widgetCard.classList.add('rounded-b-xl', 'rounded-t-none', 'w-full');
+            fallbackFloatingBox.classList.remove('hidden');
+
+            pipHostWrapper.classList.add('hidden');
+            document.getElementById('pip-placeholder-title').textContent = '已切換至頁面內模擬懸浮';
+            document.getElementById('pip-placeholder-desc').textContent = reasonText || '目前位於預覽子視窗中，下載 HTML 檔案直接開啟即可啟用跨軟體系統置頂。';
+            pipActivePlaceholder.classList.remove('hidden');
+        }
+
+        // 關閉頁面內模擬懸浮並收回主視窗
+        function disableFallbackFloating() {
+            if (!isFallbackFloating) return;
+            isFallbackFloating = false;
+
+            pipHostWrapper.appendChild(widgetCard);
+            widgetCard.classList.add('rounded-xl');
+            widgetCard.classList.remove('rounded-b-xl', 'rounded-t-none');
+            fallbackFloatingBox.classList.add('hidden');
+
+            if (currentRoomId) {
+                pipActivePlaceholder.classList.add('hidden');
+                pipHostWrapper.classList.remove('hidden');
+            }
+        }
+
+        // 支援拖曳模擬懸浮視窗
+        let isDragging = false, dragOffsetX = 0, dragOffsetY = 0;
+        fallbackDragHandle.addEventListener('mousedown', (e) => {
+            if (e.target.id === 'close-fallback-btn') return;
+            isDragging = true;
+            const rect = fallbackFloatingBox.getBoundingClientRect();
+            dragOffsetX = e.clientX - rect.left;
+            dragOffsetY = e.clientY - rect.top;
+            fallbackFloatingBox.style.bottom = 'auto';
+            fallbackFloatingBox.style.right = 'auto';
+            fallbackFloatingBox.style.left = rect.left + 'px';
+            fallbackFloatingBox.style.top = rect.top + 'px';
+        });
+        window.addEventListener('mousemove', (e) => {
+            if (!isDragging) return;
+            const maxX = window.innerWidth - fallbackFloatingBox.offsetWidth;
+            const maxY = window.innerHeight - fallbackFloatingBox.offsetHeight;
+            const nextX = Math.max(0, Math.min(e.clientX - dragOffsetX, maxX));
+            const nextY = Math.max(0, Math.min(e.clientY - dragOffsetY, maxY));
+            fallbackFloatingBox.style.left = nextX + 'px';
+            fallbackFloatingBox.style.top = nextY + 'px';
+        });
+        window.addEventListener('mouseup', () => { isDragging = false; });
+        document.getElementById('close-fallback-btn').addEventListener('click', disableFallbackFloating);
+
+        pipBtn.addEventListener('click', async () => {
+            if (!currentRoomId) {
+                showToast('請先建立或加入一個節點代碼');
+                return;
+            }
+
+            // 檢查是否位於 iframe 內（非頂層視窗時 Document PiP 會被瀏覽器阻擋）
+            const isInIframe = window.self !== window.top;
+            if (!('documentPictureInPicture' in window) || isInIframe) {
+                enableFallbackFloating(
+                    isInIframe
+                        ? '預覽視窗受瀏覽器安全限制無法彈出系統視窗，已自動轉為右下角可拖曳懸浮；將此網頁下載或在新分頁開啟即可跨軟體置頂。'
+                        : '目前瀏覽器不支援系統級 PiP，已轉為頁面內可拖曳懸浮模式。'
+                );
+                return;
+            }
+
+            // 若已經開啟則聚焦
+            if (pipWindow) {
+                pipWindow.focus();
+                return;
+            }
+
+            try {
+                // 開啟 245x310 的系統級置頂小視窗
+                pipWindow = await window.documentPictureInPicture.requestWindow({
+                    width: 245,
+                    height: 310
+                });
+
+                // 將主視窗的所有樣式表（Tailwind 與自訂動畫 CSS）複製到 PiP 視窗中
+                [...document.styleSheets].forEach((styleSheet) => {
+                    try {
+                        const cssRules = [...styleSheet.cssRules].map((rule) => rule.cssText).join('');
+                        const style = document.createElement('style');
+                        style.textContent = cssRules;
+                        pipWindow.document.head.appendChild(style);
+                    } catch (e) {
+                        if (styleSheet.href) {
+                            const link = document.createElement('link');
+                            link.rel = 'stylesheet';
+                            link.href = styleSheet.href;
+                            pipWindow.document.head.appendChild(link);
+                        }
+                    }
+                });
+
+                // 載入 Tailwind CDN 到 PiP 視窗確保動態類別完整生效
+                const twScript = pipWindow.document.createElement('script');
+                twScript.src = 'https://cdn.tailwindcss.com';
+                pipWindow.document.head.appendChild(twScript);
+
+                // 設定 PiP 視窗內部排版
+                pipWindow.document.body.className = 'bg-slate-100 p-1.5 flex items-center justify-center min-h-screen overflow-hidden select-none';
+
+                // 將整個遊戲卡片 DOM 搬移至 PiP 視窗（事件監聽器與 Firestore 綁定會完整保留！）
+                pipWindow.document.body.appendChild(widgetCard);
+                widgetCard.classList.add('w-full');
+
+                // 在 PiP 視窗內也綁定 ESC 老闆鍵
+                pipWindow.addEventListener('keydown', (e) => {
+                    if (e.key === 'Escape') {
+                        toggleBossMode();
+                    }
+                });
+
+                // 主視窗顯示占位提示
+                pipHostWrapper.classList.add('hidden');
+                document.getElementById('pip-placeholder-title').textContent = '懸浮視窗已獨立置頂顯示';
+                document.getElementById('pip-placeholder-desc').textContent = '你現在可以切換到 Excel 或其他視窗，小棋盤會保持在最上層。';
+                pipActivePlaceholder.classList.remove('hidden');
+
+                // 監聽 PiP 視窗關閉事件（使用者按右上角 X 或點收回按鈕），自動將棋盤搬回主視窗
+                pipWindow.addEventListener('pagehide', () => {
+                    pipHostWrapper.appendChild(widgetCard);
+                    pipWindow = null;
+                    if (currentRoomId) {
+                        pipActivePlaceholder.classList.add('hidden');
+                        pipHostWrapper.classList.remove('hidden');
+                    }
+                });
+
+            } catch (err) {
+                console.warn('PiP fallback triggered:', err);
+                enableFallbackFloating('瀏覽器限制彈出系統視窗，已自動切換為頁面內可拖曳懸浮模式。');
+            }
+        });
+
+        // 從主視窗手動收回 PiP 視窗（支援系統 PiP 與模擬懸浮）
+        restoreFromPipBtn.addEventListener('click', () => {
+            if (pipWindow) {
+                pipWindow.close();
+            }
+            if (isFallbackFloating) {
+                disableFallbackFloating();
+            }
+        });
+
+        // 啟動免帳號即時通道初始化
+        window.addEventListener('DOMContentLoaded', () => initNetwork(0));
+    </script>
+</body>
+</html>
